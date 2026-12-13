@@ -1,0 +1,19 @@
+# 1883 明文 ACL — v0 對照用，只有匿名 topic 規則、不含任何 user 區段
+# 關鍵：沒有 user 區段 → 用戶端自稱 -u operator（或任何名稱）只會套用以下匿名權限，
+#       拿不到 operator 的 readwrite #（修補架構 review 第 1 點的冒名繞過）。
+#
+# 權限沿用修補前的匿名範圍，但移除 lab/results 與 ids/alert 的寫入
+# （改為只能由 8883 憑證身分發佈 → 儀表板結果與 IDS 告警無法被匿名偽造）。
+# door/cmd 維持匿名不可寫（與修補前一致；v0 的 rogue-client 基準取自未套 ACL 時期）。
+
+# v0 裝置（匿名）讀取指令與 OTA
+topic read door/cmd
+topic read ota/offer
+topic read ota/data
+# v0 裝置（匿名）發佈自己的遙測 / 狀態 / 事件 / OTA 結果
+topic write sensor/telemetry
+topic write door/state
+topic write events/door-01
+topic write ota/result
+# 註：events/door-01 於此明文埠仍可被匿名寫入（v0 明文平面的固有限制）；
+#     v1 demo 時裝置改走 8883，建議停用本 1883 listener 以杜絕事件偽造。

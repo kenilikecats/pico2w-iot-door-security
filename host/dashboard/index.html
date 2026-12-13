@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>門禁攻防儀表板</title>
+<!--
+  門禁節點攻防儀表板（Pico 2 W 縱深攻防專題）
+  瀏覽器以 MQTT over WebSocket 直接訂閱 broker，無後端。
+  用法：直接用瀏覽器開啟本檔；broker 位址可在右上角「設定」修改，或用 ?broker=ws://IP:9001
+
+  訂閱主題：
+    door/state          {"device","lock":"locked|unlocked"}
+    sensor/telemetry    {"device","seq","temp","lock"}
+    events/<device>     {"device","ver","event"}
+    ids/alert           {"rule","severity","detail","src"}            ← IDS（第 2 週）
+    lab/results/<test>  {"test","version","result":"vulnerable|blocked|partial","rate","n","detail"}
+                        ← 測試器發佈的 v0 / v1 結果，驅動「四層攻防狀態」
+-->
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #ffffff; --text: #1d2330; --muted: #667085; --line: #e3e6eb;
+    --ok: #12805c; --ok-bg: #e3f5ee; --bad: #c4321c; --bad-bg: #fde9e5;
+    --warn: #a15c00; --warn-bg: #fff2dc; --idle: #8a93a3; --idle-bg: #eef0f3; --accent: #2f5bd3;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0f1218; --panel: #181c25; --text: #e6e9ef; --muted: #98a2b3; --line: #2a303c;
+      --ok: #3fcf9a; --ok-bg: #12302a; --bad: #ff7a63; --bad-bg: #3a1a15;
+      --warn: #f2b45a; --warn-bg: #3a2a12; --idle: #7d8696; --idle-bg: #222834; --accent: #7a9cff;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f1218; --panel: #181c25; --text: #e6e9ef; --muted: #98a2b3; --line: #2a303c;
+    --ok: #3fcf9a; --ok-bg: #12302a; --bad: #ff7a63; --bad-bg: #3a1a15;
+    --warn: #f2b45a; --warn-bg: #3a2a12; --idle: #7d8696; --idle-bg: #222834; --accent: #7a9cff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 system-ui, "Microsoft JhengHei", "Noto Sans TC", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+           padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; flex: 1; min-width: 200px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+          font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .ok   { color: var(--ok);   background: var(--ok-bg); }
+  .bad  { color: var(--bad);  background: var(--bad-bg); }
+  .warn { color: var(--warn); background: var(--warn-bg); }
+  .idle { color: var(--idle); background: var(--idle-bg); }
+  button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+           padding: 6px 14px; border-radius: 8px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  input { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px;
+          background: var(--bg); color: var(--text); min-width: 0; }
+  #settings { display: none; gap: 8px; align-items: center; flex-wrap: wrap; width: 100%; }
+  #settings.open { display: flex; }
+  #settings input { flex: 1; min-width: 220px; font-family: var(--mono); }
+
+  main { padding: 16px 20px 32px; display: grid; gap: 16px;
+         grid-template-columns: repeat(12, 1fr); max-width: 1400px; margin: 0 auto; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; min-width: 0; }
+  .card h2 { font-size: 14px; color: var(--muted); font-weight: 600; margin: 0 0 12px; letter-spacing: .02em; }
+  .span-4 { grid-column: span 4; } .span-5 { grid-column: span 5; } .span-7 { grid-column: span 7; }
+  .span-12 { grid-column: span 12; }
+  @media (max-width: 1000px) { .span-4, .span-5, .span-7 { grid-column: span 12; } }
+  @media (max-width: 600px) { main { padding: 12px 16px 24px; } header { padding: 12px 16px; } }
+
+  /* 門鎖 */
+  .lock { display: flex; align-items: center; gap: 16px; padding: 18px; border-radius: 10px; }
+  .lock svg { width: 56px; height: 56px; flex: none; }
+  .lock .big { font-size: 28px; font-weight: 700; }
+  .lock.locked   { background: var(--ok-bg);  color: var(--ok); }
+  .lock.unlocked { background: var(--bad-bg); color: var(--bad); }
+  .lock.unknown  { background: var(--idle-bg); color: var(--idle); }
+  .sub { color: var(--muted); font-size: 13px; }
+
+  /* 裝置資訊 */
+  dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; }
+  dl.kv dt { color: var(--muted); }
+  dl.kv dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
+
+  /* 操作台 */
+  .console { display: flex; flex-direction: column; gap: 10px; }
+  .console .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .console input { flex: 1; font-family: var(--mono); }
+
+  /* 四層攻防 */
+  .layers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  @media (max-width: 1000px) { .layers { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 600px)  { .layers { grid-template-columns: 1fr; } }
+  .layer { border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  .layer-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; }
+  .layer-head b { font-size: 15px; }
+  .test { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; align-items: center;
+          padding: 6px 0; border-top: 1px dashed var(--line); font-size: 13px; }
+  .test .name small { display: block; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+  .chip { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 6px; text-align: center; min-width: 58px; }
+  .chip .rate { display: block; font-weight: 400; font-family: var(--mono); }
+  .ver-label { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; font-size: 11px; color: var(--muted); }
+  .ver-label span { min-width: 58px; text-align: center; }
+
+  /* 事件流 */
+  .log { font-family: var(--mono); font-size: 12.5px; max-height: 360px; overflow: auto;
+         border: 1px solid var(--line); border-radius: 8px; }
+  .log div { display: grid; grid-template-columns: 74px minmax(110px, 160px) 1fr; gap: 10px;
+             padding: 4px 10px; border-bottom: 1px solid var(--line); }
+  .log div:last-child { border-bottom: none; }
+  .log .t { color: var(--muted); } .log .topic { color: var(--accent); overflow-wrap: anywhere; }
+  .log .p { overflow-wrap: anywhere; }
+  .log .alert { background: var(--bad-bg); }
+  @media (max-width: 600px) { .log div { grid-template-columns: 1fr; gap: 0; } }
+  .empty { color: var(--muted); padding: 14px; text-align: center; font-family: system-ui, sans-serif; }
+  .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; }
+  .toolbar h2 { margin: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>門禁節點攻防儀表板</h1>
+  <span id="brokerPill" class="pill idle">broker 未連線</span>
+  <span id="devPill" class="pill idle">裝置 離線</span>
+  <span id="verPill" class="pill idle">韌體 ?</span>
+  <button id="btnSettings" type="button">設定</button>
+  <div id="settings">
+    <label for="brokerUrl" class="sub">Broker WebSocket</label>
+    <input id="brokerUrl" spellcheck="false">
+    <button id="btnConnect" class="primary" type="button">連線</button>
+  </div>
+</header>
+
+<main>
+  <section class="card span-4">
+    <h2>門鎖狀態</h2>
+    <div id="lockBox" class="lock unknown">
+      <svg id="lockIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="4" y="11" width="16" height="10" rx="2"/><path id="shackle" d="M8 11V7a4 4 0 0 1 8 0v4"/>
+      </svg>
+      <div>
+        <div id="lockText" class="big">未知</div>
+        <div id="lockSince" class="sub">等待裝置回報</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card span-4">
+    <h2>裝置</h2>
+    <dl class="kv">
+      <dt>裝置 ID</dt><dd id="kvDev">—</dd>
+      <dt>最後回報</dt><dd id="kvSeen">—</dd>
+      <dt>遙測序號</dt><dd id="kvSeq">—</dd>
+      <dt>溫度</dt><dd id="kvTemp">—</dd>
+      <dt>訊息數</dt><dd id="kvCount">0</dd>
+    </dl>
+  </section>
+
+  <section class="card span-4">
+    <h2>操作台（合法管理者）</h2>
+    <div class="console">
+      <div class="row">
+        <input id="secret" type="password" placeholder="門鎖密碼" autocomplete="off" aria-label="門鎖密碼">
+      </div>
+      <div class="row">
+        <button id="btnUnlock" type="button">開鎖</button>
+        <button id="btnLock" type="button">上鎖</button>
+      </div>
+      <div id="consoleMsg" class="sub">指令發佈到 door/cmd</div>
+    </div>
+  </section>
+
+  <section class="card span-12">
+    <div class="toolbar">
+      <h2>四層攻防狀態</h2>
+      <span class="sub">資料來源：lab/results/#（測試器發佈）</span>
+    </div>
+    <div id="layers" class="layers"></div>
+  </section>
+
+  <section class="card span-7">
+    <div class="toolbar">
+      <h2>事件流</h2>
+      <button id="btnClear" type="button">清除</button>
+    </div>
+    <div id="log" class="log"><div class="empty">尚無訊息</div></div>
+  </section>
+
+  <section class="card span-5">
+    <div class="toolbar">
+      <h2>IDS 告警時間線</h2>
+      <span id="alertCount" class="pill idle">0 則</span>
+    </div>
+    <div id="alerts" class="log"><div class="empty">尚無告警（IDS 於第 2 週上線）</div></div>
+  </section>
+</main>
+
+<script src="vendor/mqtt.min.js"></script>
+<script>
+"use strict";
+// ───── 攻防矩陣（對照 設計.md §2 / docs/威脅模型.md）─────
+const LAYERS = [
+  { id: "network", name: "網路層", tests: [
+    { id: "eavesdrop",  name: "明文竊聽",       cwe: "CWE-319" },
+    { id: "replay",     name: "指令重送",       cwe: "CWE-294" },
+    { id: "rogue-client", name: "無憑證連線",   cwe: "CWE-287" },
+  ]},
+  { id: "application", name: "應用層", tests: [
+    { id: "weak-secret", name: "寫死 / 弱密碼",  cwe: "CWE-798/521" },
+    { id: "rate-limit",  name: "登入次數限制",   cwe: "CWE-307" },
+    { id: "input",       name: "輸入驗證",       cwe: "CWE-20/120" },
+  ]},
+  { id: "firmware", name: "韌體層", tests: [
+    { id: "unsigned-ota", name: "未簽章 OTA",   cwe: "CWE-494" },
+    { id: "downgrade",    name: "版本降級",     cwe: "CWE-494" },
+  ]},
+  { id: "chip", name: "晶片層", tests: [
+    { id: "secure-boot", name: "開機驗簽（等效）", cwe: "CWE-1326" },
+    { id: "access-lock", name: "存取介面鎖定（等效）", cwe: "CWE-1191" },
+    { id: "trustzone",   name: "TrustZone 金鑰隔離", cwe: "CWE-653" },
+  ]},
+];
+const results = {};   // results[testId][version] = {result, rate, n, detail}
+
+// ───── 小工具 ─────
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const hhmmss = (d = new Date()) => d.toTimeString().slice(0, 8);
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+function setPill(el, cls, text) { el.className = "pill " + cls; el.textContent = text; }
+function parse(buf) { const s = buf.toString(); try { return { raw: s, json: JSON.parse(s) }; } catch { return { raw: s, json: null }; } }
+
+// ───── 狀態 ─────
+let client = null, lastSeen = 0, msgCount = 0, alertN = 0, lockSince = null;
+const DEVICE_TIMEOUT_MS = 15000;
+
+// ───── 渲染：四層攻防 ─────
+function renderLayers() {
+  $("layers").innerHTML = LAYERS.map((L) => {
+    let anyVuln = false, anyPartial = false, tested = 0;
+    const rows = L.tests.map((t) => {
+      const r = results[t.id] || {};
+      const latest = r.v1 || r.v0;
+      if (latest) {
+        tested++;
+        if (latest.result === "vulnerable") anyVuln = true;
+        if (latest.result === "partial") anyPartial = true;
+      }
+      return `<div class="test"><div class="name">${esc(t.name)}<small>${esc(t.cwe)}</small></div>${chip(r.v0)}${chip(r.v1)}</div>`;
+    }).join("");
+    const [cls, label] = tested === 0 ? ["idle", "未測"] : anyVuln ? ["bad", "被打穿"]
+                       : (anyPartial || tested < L.tests.length) ? ["warn", "部分驗證"] : ["ok", "已防禦"];
+    return `<div class="layer"><div class="layer-head"><b>${esc(L.name)}</b><span class="pill ${cls}">${label}</span></div>
+            <div class="ver-label"><span></span><span>v0</span><span>v1</span></div>${rows}</div>`;
+  }).join("");
+}
+function chip(r) {
+  if (!r) return `<span class="chip idle">未測</span>`;
+  const [cls, label] = r.result === "vulnerable" ? ["bad", "可利用"] : r.result === "blocked" ? ["ok", "已阻擋"]
+                     : r.result === "partial" ? ["warn", "部分阻擋"] : ["warn", esc(r.result)];
+  const rate = typeof r.rate === "number" ? `<span class="rate">${Math.round(r.rate * 100)}%${r.n ? " / " + r.n : ""}</span>` : "";
+  return `<span class="chip ${cls}" title="${esc(r.detail || "")}">${label}${rate}</span>`;
+}
+
+// ───── 渲染：門鎖 / 裝置 ─────
+function renderLock(state) {
+  const box = $("lockBox");
+  const map = { locked: ["locked", "已上鎖"], unlocked: ["unlocked", "已開鎖"] };
+  const [cls, text] = map[state] || ["unknown", "未知"];
+  if (!box.classList.contains(cls)) lockSince = new Date();
+  box.className = "lock " + cls;
+  $("lockText").textContent = text;
+  $("shackle").setAttribute("d", state === "unlocked" ? "M8 11V7a4 4 0 0 1 7.8-1.3" : "M8 11V7a4 4 0 0 1 8 0v4");
+  $("lockSince").textContent = lockSince ? "自 " + hhmmss(lockSince) : "等待裝置回報";
+}
+function tick() {
+  const age = Date.now() - lastSeen;
+  if (!lastSeen) { setPill($("devPill"), "idle", "裝置 離線"); $("kvSeen").textContent = "—"; return; }
+  $("kvSeen").textContent = Math.round(age / 1000) + " 秒前";
+  setPill($("devPill"), age < DEVICE_TIMEOUT_MS ? "ok" : "bad", age < DEVICE_TIMEOUT_MS ? "裝置 在線" : "裝置 離線");
+}
+
+// ───── 渲染：事件流 / 告警 ─────
+function pushLog(boxId, topic, raw, isAlert, max = 200) {
+  const box = $(boxId);
+  const empty = box.querySelector(".empty"); if (empty) empty.remove();
+  const row = document.createElement("div");
+  if (isAlert) row.className = "alert";
+  row.innerHTML = `<span class="t">${hhmmss()}</span><span class="topic">${esc(topic)}</span><span class="p">${esc(raw)}</span>`;
+  box.prepend(row);
+  while (box.children.length > max) box.lastChild.remove();
+}
+
+// ───── MQTT ─────
+function onMessage(topic, buf) {
+  const { raw, json } = parse(buf);
+  msgCount++; $("kvCount").textContent = msgCount;
+
+  if (topic.startsWith("lab/results/")) {
+    if (json && json.version) {
+      const id = json.test || topic.slice("lab/results/".length);
+      (results[id] ||= {})[json.version] = json;
+      renderLayers();
+    }
+    pushLog("log", topic, raw, false);
+    return;
+  }
+  if (topic === "ids/alert") {
+    alertN++; setPill($("alertCount"), "bad", alertN + " 則");
+    pushLog("alerts", json?.rule || "alert", json ? `[${json.severity || "?"}] ${json.detail || raw}` : raw, true, 100);
+    pushLog("log", topic, raw, true);
+    return;
+  }
+
+  if (json?.device) { lastSeen = Date.now(); $("kvDev").textContent = json.device; tick(); }
+  if (topic === "door/state" && json) renderLock(json.lock);
+  if (topic === "sensor/telemetry" && json) {
+    $("kvSeq").textContent = json.seq ?? "—";
+    $("kvTemp").textContent = json.temp != null ? json.temp + " °C" : "—";
+    if (json.lock) renderLock(json.lock);
+  }
+  if (topic.startsWith("events/") && json?.ver) setPill($("verPill"), json.ver === "v0" ? "bad" : "ok", "韌體 " + json.ver);
+  pushLog("log", topic, raw, false);
+}
+
+function connect(url) {
+  if (client) { client.end(true); client = null; }
+  setPill($("brokerPill"), "warn", "broker 連線中");
+  store.set(STORE_KEY, url);
+  client = mqtt.connect(url, { clientId: "dashboard-" + Math.random().toString(16).slice(2, 8),
+                               reconnectPeriod: 3000, connectTimeout: 5000, clean: true });
+  client.on("connect", () => {
+    everConnected = true;
+    setPill($("brokerPill"), "ok", "broker 已連線");
+    client.subscribe(["door/state", "sensor/telemetry", "events/#", "ids/alert", "lab/results/#"]);
+  });
+  client.on("reconnect", () => setPill($("brokerPill"), "warn", "broker 重連中"));
+  client.on("close", () => setPill($("brokerPill"), "bad", "broker 未連線"));
+  client.on("error", (e) => { setPill($("brokerPill"), "bad", "broker 錯誤"); console.warn(e); });
+  client.on("message", onMessage);
+}
+
+function sendCmd(payload, label) {
+  if (!client?.connected) { $("consoleMsg").textContent = "尚未連上 broker"; return; }
+  client.publish("door/cmd", payload);
+  $("consoleMsg").textContent = `${hhmmss()} 已送出：${label}`;
+}
+
+// ───── 初始化 ─────
+// broker 位址存 localStorage。熱點換 IP 時在「設定」改一次即可；
+// 鍵名帶版本，避免沿用到舊網段的位址（STORE_KEY 更新即丟棄舊值）。
+const STORE_KEY = "brokerUrl.v2";
+const DEFAULT_BROKER = "ws://192.0.2.99:9001";
+let everConnected = false;
+const qs = new URLSearchParams(location.search).get("broker");
+$("brokerUrl").value = qs || store.get(STORE_KEY) || DEFAULT_BROKER;
+$("btnSettings").onclick = () => $("settings").classList.toggle("open");
+$("btnConnect").onclick = () => connect($("brokerUrl").value.trim());
+$("btnUnlock").onclick = () => sendCmd("unlock " + $("secret").value, "開鎖");
+$("btnLock").onclick = () => sendCmd("lock", "上鎖");
+$("btnClear").onclick = () => { $("log").innerHTML = '<div class="empty">尚無訊息</div>'; };
+renderLayers();
+setInterval(tick, 1000);
+connect($("brokerUrl").value);
+// 連不上時（多半是熱點換了 IP）自動展開設定，提示使用者改位址
+setTimeout(() => {
+  if (!everConnected) {
+    $("settings").classList.add("open");
+    $("consoleMsg").textContent = "broker 連不上：請在上方設定確認位址（熱點換 IP 時需更新）";
+  }
+}, 5000);
+</script>
+</body>
+</html>

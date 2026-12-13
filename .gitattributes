@@ -1,0 +1,20 @@
+# 預設由 git 自動處理換行
+* text=auto
+
+# 在 bash / Linux（Kali）執行或讀取的檔案固定 LF，CRLF 會讓腳本失效
+*.sh        text eol=lf
+*.conf      text eol=lf
+*.c         text eol=lf
+*.h         text eol=lf
+*.cmake     text eol=lf
+CMakeLists.txt text eol=lf
+*.S         text eol=lf
+*.incl      text eol=lf
+*.ld        text eol=lf
+
+# PowerShell 腳本用 CRLF
+*.ps1       text eol=crlf
+
+# 二進位
+*.uf2  binary
+*.pptx binary

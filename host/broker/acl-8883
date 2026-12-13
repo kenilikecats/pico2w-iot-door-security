@@ -1,0 +1,23 @@
+# 8883 mTLS ACL — 憑證身分（use_identity_as_username，身分 = 憑證 CN）
+# 本 listener 不開匿名；以下 user 區段對應三張測試憑證。
+# 無前置的匿名 topic 規則 → 未知 CN 的合法憑證也拿不到任何權限（縱深防禦）。
+
+# ── 裝置 door-01（憑證 CN=door-01）──
+# 只能發佈自己的遙測 / 狀態 / 事件、訂閱指令與 OTA；不可發指令（防裝置被挾持後對外下令）
+user door-01
+topic read door/cmd
+topic read ota/offer
+topic read ota/data
+topic write sensor/telemetry
+topic write door/state
+topic write events/door-01
+topic write ota/result
+
+# ── 管理者 operator（憑證 CN=operator）──
+# 門鎖指令、OTA 投遞、IDS 告警、儀表板結果發佈皆走這張憑證
+user operator
+topic readwrite #
+
+# ── broker 服務憑證 ──
+user broker
+topic readwrite #

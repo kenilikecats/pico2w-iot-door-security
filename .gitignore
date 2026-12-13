@@ -1,0 +1,38 @@
+# 內部規劃文件，不進版控
+目的.md
+
+# 金鑰與憑證，絕不進版控
+keys/
+*.pem
+*.key
+
+# 建置產物
+build/
+*.uf2
+*.elf
+*.bin
+
+# WiFi 帳密（範本為 wifi_secrets.example.h）
+wifi_secrets.h
+
+# 課程講義：體積大且非本組著作，不進版控
+上課ppt/
+
+# 個人編輯器設定（含本機絕對路徑）
+.vscode/
+
+# 由 tools/gen-v1-secrets.sh 產生（含私鑰與 HMAC 金鑰）
+secrets_gen.h
+
+# 加密後的裝置金鑰（綁定晶片，含密文）；範本為 secrets_enc.example.h
+secrets_enc.h
+
+# 由 tools/gen-s2-pubkey.sh 產生（開機驗簽公鑰）
+boot_pubkey.h
+
+# 期末提案文件（PDF/Word），不進版控
+docs/*.pdf
+docs/*.docx
+
+# 實驗截圖（可能含家用 WiFi 密碼等敏感畫面，一律不進版控）
+實驗紀錄/截圖/

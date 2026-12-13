@@ -1,0 +1,28 @@
+/*
+ * TrustZone 試做：放在 Flash（.text/.rodata 之後、.data 載入位址之前）
+ * SAU 以 32 bytes 為單位，因此每個區段頭尾都對齊 32。
+ *
+ *   .tz_nsc       → SAU 標為 NSC：手寫閘道（tz_gateway.S），Non-secure 唯一入口
+ *   .ns_text      → SAU 標為 Non-secure：Non-secure 程式碼與其向量表
+ * 不使用 ld 的 .gnu.sgstubs（原因見 tz_gateway.S）。
+ */
+SECTIONS
+{
+    .tz_nsc : ALIGN(32)
+    {
+        __tz_nsc_start = .;
+        KEEP(*(.tz_nsc*))
+        . = ALIGN(32);
+        __tz_nsc_end = .;
+    } > TEXT_STORE
+
+    /* VTOR 需對齊 128 bytes */
+    .ns_text : ALIGN(128)
+    {
+        __tz_ns_text_start = .;
+        KEEP(*(.ns_vectors))
+        *(.ns_text*)
+        . = ALIGN(32);
+        __tz_ns_text_end = .;
+    } > TEXT_STORE
+}

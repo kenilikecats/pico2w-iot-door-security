@@ -1,0 +1,8 @@
+# 9001 WebSocket ACL — 儀表板唯讀，只有匿名 topic read 規則、不含 user 區段
+# 儀表板只訂閱下列主題；無任何 write → 無法經 9001 偽造事件 / 告警 / 結果，
+# 也無法自稱 operator 取得寫入權限。
+topic read door/state
+topic read sensor/telemetry
+topic read events/#
+topic read ids/alert
+topic read lab/results/#

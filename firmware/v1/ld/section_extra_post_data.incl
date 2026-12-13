@@ -1,0 +1,19 @@
+/*
+ * TrustZone 試做：Non-secure RAM（.bss 之後、heap 之前）
+ * NOLOAD：開機時不初始化，由 Secure 在切換前清零。
+ * 內含 Non-secure 共用資料與 Non-secure 堆疊（MSP_NS）。
+ */
+SECTIONS
+{
+    .ns_ram (NOLOAD) : ALIGN(32)
+    {
+        __tz_ns_ram_start = .;
+        *(.ns_bss*)
+        . = ALIGN(8);
+        __tz_ns_stack_limit = .;
+        . = . + 0x800;
+        __tz_ns_stack_top = .;
+        . = ALIGN(32);
+        __tz_ns_ram_end = .;
+    } > RAM
+}
